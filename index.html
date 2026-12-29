@@ -24,7 +24,7 @@ select:disabled,input[type="text"]:disabled{opacity:1;color:#1c2528!important;-w
 @media(min-width:660px){.stats{gap:12px}.panel{padding:20px}.choices{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:375px){.quizword{font-size:33px}main{padding-left:10px;padding-right:10px} .panel{padding:13px}.stat strong{font-size:21px}}
 .choice.is-correct,.choice.is-correct:has(input:checked){border-color:var(--accent);background:var(--accentLite);color:#1c5a50}.choice.is-wrong,.choice.is-wrong:has(input:checked){border-color:var(--red);background:var(--redLite);color:#8c3832}.choice.is-correct input{accent-color:var(--accent)}.choice.is-wrong input{accent-color:var(--red)}
 .sense+.sense{border-top:2px solid var(--border);margin-top:16px;padding-top:12px}
-.example-sentence{font-size:23px;line-height:1.8;margin:12px 0 2px;overflow-wrap:anywhere}.example-sentence u{text-decoration-thickness:2px;text-underline-offset:5px;font-weight:750}.example-source,.example-source a{font-size:11px;color:var(--muted)}.example-translation{font-size:13px;color:var(--muted);margin:0 0 10px}.example-toggle{margin-top:8px}
+.example-sentence{font-size:23px;line-height:1.8;margin:12px 0 2px;overflow-wrap:anywhere}.example-sentence u{text-decoration-thickness:2px;text-underline-offset:5px;font-weight:750}.example-source,.example-source a{font-size:11px;color:var(--muted)}.example-translation{font-size:13px;color:var(--muted);margin:2px 0 0}.example-translation [aria-hidden]{visibility:hidden;-webkit-user-select:none;user-select:none}.example-toggle{margin-top:8px}
 .yomi{position:relative;display:inline-block;font:inherit;line-height:inherit;color:inherit;letter-spacing:inherit;border:0;padding:0 3px;margin:0;border-radius:6px;background:linear-gradient(var(--accentLite),var(--accentLite)) center/100% 1.35em no-repeat}.yomi::after{content:"";position:absolute;inset:0 -6px}
 .yomi u{text-decoration-color:var(--accent)}.yomi-text{position:absolute;left:50%;top:0;transform:translateX(-50%);font-size:11px;font-weight:700;line-height:1;white-space:nowrap;color:var(--accent);visibility:hidden}.yomi[aria-expanded="true"] .yomi-text{visibility:visible}.example-sentence:has(.yomi){line-height:2.1}
 .example-heading{font-size:14px;font-weight:600;color:var(--muted);line-height:1.5;margin:4px 0 10px;letter-spacing:normal}
@@ -331,7 +331,7 @@ function question(x,aspect){const k=x.id+':'+aspect,f=aspectField(aspect),r=resu
  return head(badge(before))+`<div class="answer recall-answer ok"><strong>答え</strong><div class="correct-answer">${renderValue(f,x[f.key])}</div></div>${ans?.recalled?`<p class="sub">思い出した答えは合っていましたか？</p><div class="recall-actions">${grade(true,'○ 正解')+grade(false,'× 不正解')}</div>`:''}</div>`;
 }
 // Ask each aspect in order; the next one appears below after the previous is answered.
-function exerciseHtml(x){let html='';for(const a of aspects()){html+=question(x,a)+exampleTranslation(x,a);if(!results[x.id+':'+a])break}return html+memoryStatus(x)}
+function exerciseHtml(x){let html='';for(const a of aspects()){html+=question(x,a);if(!results[x.id+':'+a])break}return html+memoryStatus(x)}
 function recordGrade(k,correct){const parts=questionKey(k);if(!parts||results[k]||typeof correct!=='boolean')return false;
  const [id,a]=parts,before=clone(state(id,a)),day=today(),method=before.level==='choice'?'choice':'recall',j=journal(id,true),root=learningStore();
  const event={id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),aspect:a,method,day,at:Date.now(),correct};j.events.push(event);replayStudy(id);
@@ -349,7 +349,7 @@ function refreshQuestion(k){const parts=questionKey(k);
  if(parts){const x=item(parts[0]),exercise=document.querySelector('#exercise-'+x.id);
   // At the very bottom a shorter card would pull the page down, so the page keeps its length.
   app.style.minHeight=app.offsetHeight+'px';
-  if(exercise){exercise.innerHTML=exerciseHtml(x);exercise.querySelectorAll('[data-question]').forEach(bindQuestion)}
+  if(exercise){exercise.innerHTML=exerciseHtml(x);exercise.querySelectorAll('[data-question]').forEach(bindQuestion);openTranslation(x)}
  }
  const statsEl=document.querySelector('#quizStats');if(statsEl)statsEl.innerHTML=stats();const tally=document.querySelector('#quizTally');if(tally)tally.innerHTML=quizTally();updateRetryButton();updateResume();save();
 }
@@ -371,13 +371,15 @@ function exampleHtml(x){
  const parts=e.text.split(/(\{\{.*?\}\})/g);
  return `<div class="example-sentence">${parts.map(part=>part.startsWith('{{')?target(part.slice(2,-2),x):esc(part)).join('')}</div>${e.source?`<div class="example-source">${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.source)}</a>`:esc(e.source)}</div>`:''}`;
 }
-// The reading or translation of the example, shown right below the question that opens it.
-function exampleTranslation(x,aspect){
- const k=x.id+':'+aspect;if(!results[k]&&!answers[k]?.revealed||currentMode().prompt!=='example'&&!answers['_example_'+x.id])return '';
- const e=exampleFor(x),shown=e?(deck.exampleReveal||[]).filter(r=>fieldMap[r.after]?.aspect===aspect&&e[r.key]):[];
- return shown.length?`<div class="example-translation">${shown.map(r=>`<div>${esc(r.label)}：${esc(e[r.key])}</div>`).join('')}</div>`:'';
+// The reading or translation of the example, right below the sentence. Its place is kept from the start
+// (laid out but invisible, so nobody can read, select or search it), so opening it never moves the page.
+function exampleTranslation(x){
+ const e=exampleFor(x),rows=(deck.exampleReveal||[]).map(r=>({...r,aspect:fieldMap[r.after]?.aspect})).filter(r=>e?.[r.key]&&aspects().includes(r.aspect));
+ return rows.length?`<div class="example-translation" aria-live="polite">${rows.map(r=>`<div data-after="${esc(r.aspect)}"${isOpened(x,r.aspect)?'':' aria-hidden="true"'}>${esc(r.label)}：${esc(e[r.key])}</div>`).join('')}</div>`:'';
 }
-function examplePanel(x){if(!exampleFor(x))return '';const exampleMode=currentMode().prompt==='example',shown=exampleMode||answers['_example_'+x.id];return `${!exampleMode?`<button class="btn small example-toggle" data-example="${x.id}" type="button">${shown?'例文を隠す':'例文を表示'}</button>`:''}${shown?exampleHtml(x):''}`}
+function isOpened(x,aspect){const k=x.id+':'+aspect;return !!(results[k]||answers[k]?.revealed)}
+function openTranslation(x){document.querySelectorAll(`.sense[data-id="${x.id}"] .example-translation [aria-hidden]`).forEach(el=>{if(isOpened(x,el.dataset.after))el.removeAttribute('aria-hidden')})}
+function examplePanel(x){if(!exampleFor(x))return '';const exampleMode=currentMode().prompt==='example',shown=exampleMode||answers['_example_'+x.id];return `${!exampleMode?`<button class="btn small example-toggle" data-example="${x.id}" type="button">${shown?'例文を隠す':'例文を表示'}</button>`:''}${shown?exampleHtml(x)+exampleTranslation(x):''}`}
 
 // ---------- screens ----------
 // Long lists are drawn a few entries at a time, always well ahead of the reader. Entries that were drawn stay.
