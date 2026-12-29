@@ -14,7 +14,7 @@
 1. `decks/<id>.json` を作る（形式は下）
 2. `decks/index.json` に `{"id": "<id>", "title": "表示名", "file": "<id>.json"}` を足す
 3. 画像を使うなら `decks/<id>/` に置き、カードにはサイトのトップからのパスを書く（例 `decks/chem/ethanol.svg`）
-4. 中身を変えたら `service-worker.js` の `CACHE` の番号を上げる
+4. 中身を変えたら `service-worker.js` の `CACHE` の番号を上げる（習熟度タブの「最新版に更新」は、上げ忘れてもサイトの中身にそろえる）
 
 ## 単語帳の形式
 
