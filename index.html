@@ -25,6 +25,8 @@ select:disabled,input[type="text"]:disabled{opacity:1;color:#1c2528!important;-w
 .choice.is-correct,.choice.is-correct:has(input:checked){border-color:var(--accent);background:var(--accentLite);color:#1c5a50}.choice.is-wrong,.choice.is-wrong:has(input:checked){border-color:var(--red);background:var(--redLite);color:#8c3832}.choice.is-correct input{accent-color:var(--accent)}.choice.is-wrong input{accent-color:var(--red)}
 .sense+.sense{border-top:2px solid var(--border);margin-top:16px;padding-top:12px}
 .example-sentence{font-size:23px;line-height:1.8;margin:12px 0 2px;overflow-wrap:anywhere}.example-sentence u{text-decoration-thickness:2px;text-underline-offset:5px;font-weight:750}.example-source,.example-source a{font-size:11px;color:var(--muted)}.example-translation{font-size:13px;color:var(--muted);margin:0 0 10px}.example-toggle{margin-top:8px}
+.yomi{position:relative;display:inline-block;font:inherit;line-height:inherit;color:inherit;letter-spacing:inherit;border:0;padding:0 3px;margin:0;border-radius:6px;background:linear-gradient(var(--accentLite),var(--accentLite)) center/100% 1.35em no-repeat}.yomi::after{content:"";position:absolute;inset:0 -6px}
+.yomi u{text-decoration-color:var(--accent)}.yomi-text{position:absolute;left:50%;top:0;transform:translateX(-50%);font-size:11px;font-weight:700;line-height:1;white-space:nowrap;color:var(--accent);visibility:hidden}.yomi[aria-expanded="true"] .yomi-text{visibility:visible}.example-sentence:has(.yomi){line-height:2.1}
 .example-heading{font-size:14px;font-weight:600;color:var(--muted);line-height:1.5;margin:4px 0 10px;letter-spacing:normal}
 .exercise{overflow-anchor:none}.grade-ok{color:var(--accent)}.grade-ng{color:var(--red)}
 /* The title row and the counters keep their height when a button, a mark or a longer number appears. */
@@ -341,10 +343,14 @@ function bindQuestion(el){if(!el)return;
 
 // ---------- examples ----------
 function exampleFor(x){const example=deck.examples?.[x.sourceId];if(!example)return null;const variant=example.forms?.[x[headKey()]];return variant?{...example,...variant}:example}
+// {{}} is the headword, {{form}} another form of it, and {{kanji|reading}} shows its reading when tapped.
+// The reading floats above the word, so it takes no room and showing it never moves the page. It is not recorded.
+function target(text,x){const [form,reading]=text?text.split('|'):[x[headKey()]];return reading?`<button type="button" class="yomi" data-yomi aria-expanded="false" title="タップで読みを表示"><u>${esc(form)}</u><span class="yomi-text">${esc(reading)}</span></button>`:`<u>${esc(form)}</u>`}
+function toggleReading(b){b.setAttribute('aria-expanded',String(b.getAttribute('aria-expanded')!=='true'))}
 function exampleHtml(x){
  const e=exampleFor(x);if(!e)return '';
- const parts=e.text.replaceAll('{{}}','{{'+x[headKey()]+'}}').split(/(\{\{.*?\}\})/g);
- return `<div class="example-sentence">${parts.map(part=>part.startsWith('{{')?'<u>'+esc(part.slice(2,-2))+'</u>':esc(part)).join('')}</div>${e.source?`<div class="example-source">${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.source)}</a>`:esc(e.source)}</div>`:''}`;
+ const parts=e.text.split(/(\{\{.*?\}\})/g);
+ return `<div class="example-sentence">${parts.map(part=>part.startsWith('{{')?target(part.slice(2,-2),x):esc(part)).join('')}</div>${e.source?`<div class="example-source">${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.source)}</a>`:esc(e.source)}</div>`:''}`;
 }
 // The reading or translation of the example, shown right below the question that opens it.
 function exampleTranslation(x,aspect){
@@ -378,7 +384,7 @@ function quiz(){const modes=deck.modes,labels=askLabels();
  return summary+opts+`<div class="quizhead" id="quizTally">${quizTally()}</div><div id="cards"></div><div id="feedFoot" hidden><button class="btn" style="width:100%" type="button" id="restartBottom">もう一度練習</button></div>`;
 }
 function cardHtml(entries,i){const mode=currentMode(),total=batchGroups().length,sk=sectionKey(),ck=categoryKey(),x=entries[0],marks=[sk?[...new Set(entries.map(o=>o[sk]).filter(Boolean))].join('・'):'',ck?x[ck]:''].filter(Boolean).join('・');return `<section class="panel" data-card="${i}"><div class="countmark">${i+1} / ${total}　<span class="inline-mark">${esc(marks)}</span></div>${promptHtml(x,mode)}${entries.map(o=>`<div class="sense" data-id="${o.id}">${examplePanel(o)}<div class="exercise" id="exercise-${o.id}" aria-live="polite">${exerciseHtml(o)}</div></div>`).join('')}</section>`}
-function bindCard(el){el.querySelectorAll('[data-example]').forEach(button=>button.addEventListener('click',()=>{const k='_example_'+button.dataset.example;answers[k]=!answers[k];const i=+el.dataset.card,[card]=drawEntry(cardHtml(batchGroups()[i],i));el.replaceWith(card);bindCard(card);save()}));el.querySelectorAll('[data-question]').forEach(bindQuestion)}
+function bindCard(el){el.querySelectorAll('[data-yomi]').forEach(b=>b.addEventListener('click',()=>toggleReading(b)));el.querySelectorAll('[data-example]').forEach(button=>button.addEventListener('click',()=>{const k='_example_'+button.dataset.example;answers[k]=!answers[k];const i=+el.dataset.card,[card]=drawEntry(cardHtml(batchGroups()[i],i));el.replaceWith(card);bindCard(card);save()}));el.querySelectorAll('[data-question]').forEach(bindQuestion)}
 function overviewText(x){const v=memory(x.id);return `${aspects().map(a=>`${aspectLabel(a)}：${badge(state(x.id,a))}`).join(' ／ ')} ／ 定着 ${v.streak}回連続${v.due?' ／ 次回 '+v.due:''}`}
 function listFields(){return fields.filter(f=>!f.hidden&&f.key!==headKey())}
 function editableFields(){return fields.filter(f=>f.type==='text'&&!f.hidden)}
