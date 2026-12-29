@@ -134,10 +134,13 @@ function studyFilterHtml(){const f=quizFilters,labels=joinLabels(askLabels()),ma
 function memoryStatus(x){const m=memory(x.id);return `<div class="memory-status"><span>定着 ${m.streak}回連続</span>${dailyFacts(x.id).ok?'<span class="grade-ok">今日OK</span>':''}${m.due?`<span>次回 ${m.due} 朝4時</span>`:''}${!recording?'<span>記録しない練習</span>':''}</div>`}
 function updateRecordToggle(){const b=document.querySelector('#recordToggle');if(!b)return;b.setAttribute('aria-checked',String(recording));b.classList.toggle('is-off',!recording);b.innerHTML=`<span class="toggle-track"><span></span></span>${recording?'記録する':'記録しない'}`}
 function switchRecording(){if(recording){save();recording=false;sandbox=clone(store);scratchSessions={}}else{recording=true;sandbox=null;scratchSessions={}}store.settings.recording=recording;answers={};results={};batch=[];if(!restoreSession())newBatch();render()}
+// An answer given just after 4am is kept and counted for the new day; the list is rebuilt later.
+function continueStudyDay(){activeDay=today()}
 function refreshStudyDay(){const day=today();if(day===activeDay)return false;activeDay=day;answers={};results={};newBatch();if(ready)render();return true}
 function bindStudyFilters(){const update=(key,value)=>{quizFilters[key]=value;answers={};results={};newBatch();render()};for(const [id,key] of [['studyScope','scope'],['studyStatus','status'],['studyStreak','streak'],['studyQuery','query']])document.querySelector('#'+id)?.addEventListener('change',e=>update(key,e.target.value));app.querySelectorAll('[data-study-exclude]').forEach(el=>el.addEventListener('change',()=>update(el.dataset.studyExclude,el.checked)));document.querySelector('#resetStudyFilters')?.addEventListener('click',()=>{quizFilters=cleanFilters();answers={};results={};newBatch();render()});const query=document.querySelector('#studyQuery');query?.addEventListener('input',e=>{quizFilters.query=e.target.value});query?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();update('query',e.target.value)}});document.querySelector('#studyFilterDetails')?.addEventListener('toggle',e=>{store.settings.filtersOpen=e.target.open;save()})}
 
 // ---------- storage ----------
+function savedRev(){try{return +localStorage.getItem(key+'_rev')||0}catch(e){return 0}}
 function validStore(x){return x&&typeof x==='object'&&x.progress&&typeof x.progress==='object'&&!Array.isArray(x.progress)&&x.edits&&typeof x.edits==='object'&&!Array.isArray(x.edits)}
 function prepareStore(x){return {...x,history:Array.isArray(x.history)?x.history:[],settings:x.settings&&typeof x.settings==='object'?x.settings:{}}}
 function load(){try{const x=JSON.parse(localStorage.getItem(key));if(validStore(x)){localLoaded=true;return prepareStore(x)}}catch(e){storageWarning=true}return {progress:{},edits:{},history:[],settings:{}}}
@@ -155,8 +158,18 @@ function captureSession(){store.practiceMode=practiceMode;store.settings.quiz={p
  const q={version:3,day:activeDay,tab,page,category,search,batch:[...batch],results:clone(results),answers:clone(answers),showAnswers,orderMode,filters:clone(quizFilters),scrollY:window.scrollY||0};
  if(!recording){scratchSessions[practiceMode]=q;return}store.session=q;store.sessions=store.sessions||{};store.sessions[practiceMode]=q;
 }
-function save(){if(!ready)return;captureSession();store.savedAt=Date.now();const snapshot=JSON.stringify(store),revision=++saveRevision;let primary=false;
- try{localStorage.setItem(key,snapshot);primary=true;savedLocally=true;storageWarning=false}catch(e){savedLocally=false;storageWarning=true}
+// Another page of the same deck may have saved since this one was last used. Take over its record instead of overwriting it.
+let adopting=false;
+function adoptNewer(){if(!ready||adopting)return false;const rev=savedRev();let next=null;
+ if(rev<=(store.savedAt||0))return false;
+ try{next=JSON.parse(localStorage.getItem(key))}catch(e){}
+ if(!validStore(next)||(next.savedAt||0)<=(store.savedAt||0)){store.savedAt=rev;return false}
+ store=prepareStore(next);migrateCards();migrateEdits();initializeStudy();
+ if(!recording)return false;
+ adopting=true;try{answers={};results={};if(!restoreSession())newBatch();render()}finally{adopting=false}return true;
+}
+function save(){if(!ready||adopting||adoptNewer())return;captureSession();store.savedAt=Math.max(Date.now(),(store.savedAt||0)+1);const snapshot=JSON.stringify(store),revision=++saveRevision;let primary=false;
+ try{localStorage.setItem(key,snapshot);localStorage.setItem(key+'_rev',String(store.savedAt));primary=true;savedLocally=true;storageWarning=false}catch(e){savedLocally=false;storageWarning=true}
  updateSaveStatus();
  mirrorWrites=mirrorWrites.catch(()=>{}).then(()=>writeBackup(JSON.parse(snapshot))).then(()=>{if(revision===saveRevision){savedLocally=true;storageWarning=false;updateSaveStatus()}}).catch(()=>{if(revision===saveRevision&&!primary){savedLocally=false;storageWarning=true;updateSaveStatus()}});
 }
@@ -206,10 +219,19 @@ function migrateEdits(){if(store.editVersion===2)return;
 }
 
 // ---------- cards ----------
-function item(id){const x=data.find(x=>x.id===+id);if(!x)return null;const custom=store.edits[id]||{},edited=Object.assign({},x,custom);
+// Card values are the same until the mode or an edit changes, so they are worked out once and reused.
+let itemCache=null,editRev=0;
+function itemsById(){const c=itemCache;if(c&&c.data===data&&c.mode===practiceMode&&c.edits===store.edits&&c.own===store.exampleEdits&&c.rev===editRev)return c.map;
+ itemCache={data,mode:practiceMode,edits:store.edits,own:store.exampleEdits,rev:editRev,map:new Map(data.map(x=>[x.id,buildItem(x)]))};return itemCache.map}
+function item(id){return itemsById().get(+id)||null}
+function buildItem(x){const id=x.id;const custom=store.edits[id]||{},edited=Object.assign({},x,custom);
  if(currentMode().prompt==='example'){const contextual=exampleFor(edited)||{},own=store.exampleEdits?.[id]||{};for(const k of currentMode().ask)edited[k]=own[k]||contextual[k]||edited[k]}
  return edited}
-function items(){return data.map(x=>item(x.id))}
+function items(){return [...itemsById().values()]}
+let groupCache=null;
+function batchGroups(){const map=itemsById();if(groupCache&&groupCache.batch===batch&&groupCache.map===map)return groupCache.groups;
+ const groups=groupEntries(batch.map(id=>map.get(id)));groupCache={batch,map,groups,byId:new Map(groups.flatMap(g=>g.map(x=>[x.id,g])))};return groups}
+function groupOf(id){batchGroups();return groupCache.byId.get(id)}
 function emptyState(){return{level:'choice',mc:0,free:0,wrong:0,streak:0,last:'',due:'',firstFreeDay:'',laterHit:false,graded:0}}
 function progressKey(id,aspect){return (modeIndex()>0?practiceMode+':':'')+id+':'+aspect}
 function belongsToMode(k){return modeIndex()>0?k.startsWith(practiceMode+':'):/^\d+:/.test(k)}
@@ -221,16 +243,19 @@ function stats(){let x=levelCount();return `<div class="stats"><div class="stat"
 function randSort(a){for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function filtered(){const sk=sectionKey(),ck=categoryKey();return items().filter(x=>(!sk||page==='すべて'||x[sk]===page)&&(!ck||category==='すべて'||x[ck]===category))}
 function groupEntries(entries){const groups=new Map(),head=headKey(),ck=categoryKey();for(const x of entries){const k=JSON.stringify([x[head],ck?x[ck]:'']);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(x)}return [...groups.values()].map(group=>group.sort((a,b)=>a.sourceId-b.sourceId||a.partIndex-b.partIndex))}
-function newBatch(){const groups=groupEntries(filtered().filter(matchesStudyFilters));if(orderMode==='random')randSort(groups);batch=groups.flat().map(x=>x.id)}
-function restartPractice(){for(const id of batch)for(const a of aspects()){const k=id+':'+a;delete answers[k];delete answers['_opts_'+k];delete results[k]}newBatch();render();window.scrollTo({top:0,behavior:'instant'})}
+function reviewDue(x){const m=memory(x.id);return m.streak>0&&!!m.due&&m.due<=today()}
+function newBatch(){const groups=groupEntries(filtered().filter(matchesStudyFilters));if(orderMode==='random')randSort(groups);else{const due=groups.filter(g=>g.some(reviewDue));if(due.length)groups.splice(0,groups.length,...due,...groups.filter(g=>!g.some(reviewDue)))}batch=groups.flat().map(x=>x.id)}
+function restartPractice(){for(const id of batch)for(const a of aspects()){const k=id+':'+a;delete answers[k];delete answers['_opts_'+k];delete results[k]}newBatch();renderTop()}
 function wrongIds(){return batch.filter(id=>aspects().some(a=>results[id+':'+a]?.correct===false))}
 function updateRetryButton(){const b=document.querySelector('#retryWrong');if(!b)return;const n=tab==='quiz'&&ready?groupEntries(wrongIds().map(item)).length:0;b.hidden=!n;b.textContent=n?`間違えた${n}${deck.labels.counter}をもう一度`:''}
-function retryWrong(){if(refreshStudyDay())return;const ids=wrongIds();if(!ids.length)return;for(const id of ids)for(const a of aspects()){const k=id+':'+a;delete answers[k];delete answers['_opts_'+k];delete results[k]}batch=ids;render();const tally=document.querySelector('#quizTally');window.scrollTo({top:tally?tally.getBoundingClientRect().top+window.scrollY:0,behavior:'instant'})}
-function changeScope(){newBatch();render();window.scrollTo({top:0,behavior:'instant'})}
+function retryWrong(){if(refreshStudyDay())return;const ids=wrongIds();if(!ids.length)return;for(const id of ids)for(const a of aspects()){const k=id+':'+a;delete answers[k];delete answers['_opts_'+k];delete results[k]}batch=ids;renderTop();const tally=document.querySelector('#quizTally');window.scrollTo({top:tally?tally.getBoundingClientRect().top+window.scrollY:0,behavior:'instant'})}
+function changeScope(){newBatch();renderTop()}
 
 // ---------- answers and choices ----------
 function normalize(s){return String(s||'').normalize('NFKC').toLowerCase().replace(/[ー〜～（）()・。、，,\s「」『』\[\]【】①②③④⑤！!？?]/g,'').replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-96))}
-function variants(value){let s=value.replace(/（[^）]*）/g,'').trim();let b=[value,s,...[...value.matchAll(/（([^）]*)）/g)].map(m=>m[1])];for(let v of [value,s])for(let split of ['・','／','/','、',';'])if(v.includes(split))b.push(...v.split(split));return [...new Set(b.map(normalize).filter(Boolean))]}
+const variantCache=new Map();
+function variants(value){let v=variantCache.get(value);if(!v)variantCache.set(value,v=makeVariants(value));return v}
+function makeVariants(value){let s=value.replace(/（[^）]*）/g,'').trim();let b=[value,s,...[...value.matchAll(/（([^）]*)）/g)].map(m=>m[1])];for(let v of [value,s])for(let split of ['・','／','/','、',';'])if(v.includes(split))b.push(...v.split(split));return [...new Set(b.map(normalize).filter(Boolean))]}
 function answerVariants(f,value){return f?.type==='image'?[String(value)]:variants(String(value??''))}
 function isCorrect(f,ans,solution){if(f?.type==='image')return ans===solution;const a=normalize(ans);if(!a)return false;return variants(solution).some(v=>a===v)}
 function overlapAnswers(f,a,b){const av=answerVariants(f,a),bv=answerVariants(f,b);return av.some(v=>bv.includes(v))}
@@ -257,7 +282,7 @@ function choices(x,aspect,pool=choicePool(x,aspect)){
  }
  return randSort(vals).map(val=>({val,label:val}));
 }
-function senseNumber(x){const siblings=groupEntries(batch.map(item)).find(group=>group.some(o=>o.id===x.id));return siblings&&siblings.length>1?' '+(siblings.findIndex(o=>o.id===x.id)+1):''}
+function senseNumber(x){const siblings=groupOf(x.id);return siblings&&siblings.length>1?' '+(siblings.findIndex(o=>o.id===x.id)+1):''}
 function question(x,aspect){const k=x.id+':'+aspect,f=aspectField(aspect),before=state(x.id,aspect),mode=before.level==='choice'?'choice':'recall',ans=answers[k],label=esc(f.label)+senseNumber(x);
  let html=`<div class="question" data-question="${k}"><div class="qtitle">${label}<span class="level">${badge(before)}</span></div>`;
  if(mode==='choice'){
@@ -288,14 +313,14 @@ function recordGrade(k,correct){const parts=questionKey(k);if(!parts||results[k]
  const event={id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),aspect:a,method,day,at:Date.now(),correct};j.events.push(event);replayStudy(id);
  root.history.push({mode:practiceMode,id,aspect:a,method,day,at:event.at,n:1,correct:correct?1:0});results[k]={correct,before,day,eventId:event.id,recorded:recording,historyIndex:root.history.length-1};return true;
 }
-function answerChoice(k,value){if(refreshStudyDay())return;const parts=questionKey(k);if(!parts||results[k]||!batch.includes(parts[0])||state(...parts).level!=='choice')return;
+function answerChoice(k,value){continueStudyDay();const parts=questionKey(k);if(!parts||results[k]||!batch.includes(parts[0])||state(...parts).level!=='choice')return;
  const opts=answers['_opts_'+k];if(!opts?.some(o=>o.val===value))return;
  answers[k]=value;const x=item(parts[0]),f=aspectField(parts[1]);recordGrade(k,isCorrect(f,value,x[f.key]));refreshQuestion(k);
 }
-function revealRecall(k,recalled){if(refreshStudyDay())return;const parts=questionKey(k);if(!parts||results[k]||answers[k]?.revealed||state(...parts).level==='choice')return;
+function revealRecall(k,recalled){continueStudyDay();const parts=questionKey(k);if(!parts||results[k]||answers[k]?.revealed||state(...parts).level==='choice')return;
  answers[k]={revealed:true,recalled,correct:recalled?null:false};if(!recalled)recordGrade(k,false);refreshQuestion(k);
 }
-function rateRecall(k,correct){if(refreshStudyDay())return;if(results[k]||!answers[k]?.revealed||!answers[k].recalled)return;answers[k].correct=correct;recordGrade(k,correct);refreshQuestion(k)}
+function rateRecall(k,correct){continueStudyDay();if(results[k]||!answers[k]?.revealed||!answers[k].recalled)return;answers[k].correct=correct;recordGrade(k,correct);refreshQuestion(k)}
 function refreshQuestion(k){const parts=questionKey(k);
  if(parts){const x=item(parts[0]),exercise=document.querySelector('#exercise-'+x.id),top=exercise?.getBoundingClientRect().top,active=exercise?.querySelector('.question:not(.question-result)');
   if(exercise){exercise.innerHTML=exerciseHtml(x);exercise.querySelectorAll('[data-question]').forEach(bindQuestion)}
@@ -329,55 +354,63 @@ function exampleTranslation(x){
 function examplePanel(x){if(!exampleFor(x))return '';const exampleMode=currentMode().prompt==='example',shown=exampleMode||answers['_example_'+x.id];return `${!exampleMode?`<button class="btn small example-toggle" data-example="${x.id}" type="button">${shown?'例文を隠す':'例文を表示'}</button>`:''}${shown?exampleHtml(x):''}`}
 
 // ---------- screens ----------
-function switchMode(mode){if(mode===practiceMode)return;save();practiceMode=validMode(mode);answers={};results={};batch=[];if(!restoreSession())newBatch();render();window.scrollTo({top:0,behavior:'instant'})}
+// Long lists are drawn a few entries at a time, always well ahead of the reader. Entries that were drawn stay.
+const FEED_STEP=8,FEED_AHEAD=2400;let feed=null;
+function startFeed(box,groups,html,bindEntry,foot){feed=box?{box,groups,html,bindEntry,foot,next:0}:null;if(feed&&!groups.length)endFeed()}
+function endFeed(){if(feed?.foot)feed.foot.hidden=false;feed=null}
+function drawEntry(html){const t=document.createElement('template');t.innerHTML=html;return [...t.content.children]}
+function feedMore(){const f=feed,end=Math.min(f.next+FEED_STEP,f.groups.length);let html='';for(;f.next<end;f.next++)html+=f.html(f.groups[f.next],f.next);const nodes=drawEntry(html);f.box.append(...nodes);nodes.forEach(f.bindEntry);if(f.next>=f.groups.length)endFeed()}
+function feedTo(y){while(feed&&document.documentElement.scrollHeight<y)feedMore()}
+function feedAhead(){if(feed)feedTo(window.scrollY+window.innerHeight+FEED_AHEAD)}
+// Draw down to y before moving there, so that a saved position can be restored.
+function scrollToDrawn(y){feedTo(y+window.innerHeight+FEED_AHEAD);window.scrollTo({top:y,behavior:'instant'})}
+function renderTop(){window.scrollTo({top:0,behavior:'instant'});render()}
+function switchMode(mode){if(mode===practiceMode)return;save();practiceMode=validMode(mode);answers={};results={};batch=[];if(!restoreSession())newBatch();renderTop()}
 function sectionOptions(id){const s=deck.section;if(!s)return '';return `<select id="${id}" aria-label="${esc(s.label||'範囲')}"><option value="すべて" ${page==='すべて'?'selected':''}>${esc(s.all||'すべて')}</option>${sectionValues().map(v=>`<option value="${esc(v)}" ${page===v?'selected':''}>${esc(v)}</option>`).join('')}</select>`}
 function categoryOptions(){const ck=categoryKey(),sk=sectionKey();let groups=['すべて',...new Set(items().filter(x=>!sk||page==='すべて'||x[sk]===page).map(x=>x[ck]).filter(Boolean))];return groups.map(g=>`<option value="${esc(g)}" ${category===g?'selected':''}>${esc(g==='すべて'?(deck.category.all||'すべて'):g)}</option>`).join('')}
 function categorySelect(id){return categoryKey()?`<select id="${id}" aria-label="${esc(deck.category.label||'分類')}">${categoryOptions()}</select>`:''}
-function quizTally(){const list=aspects();let answered=0,correct=0;for(const id of batch)for(const a of list){const r=results[id+':'+a];if(r){answered++;if(r.correct)correct++}}return `<strong>${groupEntries(batch.map(item)).length}${esc(deck.labels.counter)}・${batch.length*list.length}項目</strong><span class="sub">回答済み ${answered}　正解 ${correct}　未回答 ${batch.length*list.length-answered}</span>`}
-function promptHtml(x,mode){if(mode.prompt==='example')return `<div class="example-heading">${esc(mode.heading||'下線部の'+joinLabels(askLabels()))}</div>`;const f=fieldMap[mode.prompt];return f.type==='image'?`<div class="quizword">${renderValue(f,x[f.key],'prompt-image')}</div>`:`<div class="quizword">${esc(x[f.key])}</div>`}
-function quiz(){const mode=currentMode(),modes=deck.modes,labels=askLabels();
- let summary=`<div id="quizStats">${stats()}</div>`,opts=`<div class="panel"><div class="flex">${modes.length>1?`<select id="practiceMode" aria-label="学習モード">${modes.map(m=>`<option value="${esc(m.id)}" ${m.id===practiceMode?'selected':''}>${esc(m.label)}</option>`).join('')}</select>`:''}${deck.section?`<span class="sub">${esc(deck.section.label||'出題範囲')}</span>`:''}${sectionOptions('pageSelect')}${categorySelect('categorySelect')}<select id="orderSelect" aria-label="出題順"><option value="ordered" ${orderMode==='ordered'?'selected':''}>順番どおり</option><option value="random" ${orderMode==='random'?'selected':''}>ランダム順</option></select>${orderMode==='random'?'<button class="btn small" type="button" id="reshuffle">並べ替える</button>':''}<button class="btn small" type="button" id="restart">もう一度練習</button></div><p class="sub" style="margin:10px 0 0">${modes.length>1?esc(joinLabels(modes.map(m=>m.label)))+'の習熟度は別管理です。':''}${labels.length>1?esc(labels.join('→'))+'の順に出題し、':''}回答時に自動保存します。自己採点は答えを確認して○×を選びます。未回答は履歴に影響しません。</p>${studyFilterHtml()}</div>`;
+function quizTally(){const list=aspects();let answered=0,correct=0;for(const id of batch)for(const a of list){const r=results[id+':'+a];if(r){answered++;if(r.correct)correct++}}return `<strong>${batchGroups().length}${esc(deck.labels.counter)}・${batch.length*list.length}項目</strong><span class="sub">回答済み ${answered}　正解 ${correct}　未回答 ${batch.length*list.length-answered}</span>`}
+function promptHtml(x,mode){if(mode.prompt==='example'&&!exampleFor(x))return promptHtml(x,{prompt:headKey()});if(mode.prompt==='example')return `<div class="example-heading">${esc(mode.heading||'下線部の'+joinLabels(askLabels()))}</div>`;const f=fieldMap[mode.prompt];return f.type==='image'?`<div class="quizword">${renderValue(f,x[f.key],'prompt-image')}</div>`:`<div class="quizword">${esc(x[f.key])}</div>`}
+function quiz(){const modes=deck.modes,labels=askLabels();
+ let summary=`<div id="quizStats">${stats()}</div>`,opts=`<div class="panel"><div class="flex">${modes.length>1?`<select id="practiceMode" aria-label="学習モード">${modes.map(m=>`<option value="${esc(m.id)}" ${m.id===practiceMode?'selected':''}>${esc(m.label)}</option>`).join('')}</select>`:''}${deck.section?`<span class="sub">${esc(deck.section.label||'出題範囲')}</span>`:''}${sectionOptions('pageSelect')}${categorySelect('categorySelect')}<select id="orderSelect" aria-label="出題順"><option value="ordered" ${orderMode==='ordered'?'selected':''}>順番どおり</option><option value="random" ${orderMode==='random'?'selected':''}>ランダム順</option></select>${orderMode==='random'?'<button class="btn small" type="button" id="reshuffle">並べ替える</button>':''}<button class="btn small" type="button" id="restart">もう一度練習</button></div><p class="sub" style="margin:10px 0 0">${modes.length>1?esc(joinLabels(modes.map(m=>m.label)))+'の習熟度は別管理です。':''}${labels.length>1?esc(labels.join('→'))+'の順に出題し、':''}回答時に自動保存します。自己採点は答えを確認して○×を選びます。未回答は履歴に影響しません。${orderMode==='ordered'?'復習日が来た'+esc(deck.labels.item)+'は先に出します。':''}</p>${studyFilterHtml()}</div>`;
  if(!batch.length)return summary+opts+'<div class="panel empty">今の条件に合う問題はありません。出題対象を「すべて」にするか、絞り込みを変更できます。</div>';
- const groups=groupEntries(batch.map(item)),sk=sectionKey(),ck=categoryKey();
- const cards=groups.map((entries,i)=>{const x=entries[0],marks=[sk?[...new Set(entries.map(o=>o[sk]).filter(Boolean))].join('・'):'',ck?x[ck]:''].filter(Boolean).join('・');return `<section class="panel"><div class="countmark">${i+1} / ${groups.length}　<span class="inline-mark">${esc(marks)}</span></div>${promptHtml(x,mode)}${entries.map(o=>`<div class="sense" data-id="${o.id}">${examplePanel(o)}<div class="exercise" id="exercise-${o.id}" aria-live="polite">${exerciseHtml(o)}</div></div>`).join('')}</section>`}).join('');
- return summary+opts+`<div class="quizhead" id="quizTally">${quizTally()}</div>`+cards+'<div class="flex"><button class="btn grow" type="button" id="restartBottom">もう一度練習</button></div>';
+ return summary+opts+`<div class="quizhead" id="quizTally">${quizTally()}</div><div id="cards"></div><div id="feedFoot" hidden><button class="btn" style="width:100%" type="button" id="restartBottom">もう一度練習</button></div>`;
 }
+function cardHtml(entries,i){const mode=currentMode(),total=batchGroups().length,sk=sectionKey(),ck=categoryKey(),x=entries[0],marks=[sk?[...new Set(entries.map(o=>o[sk]).filter(Boolean))].join('・'):'',ck?x[ck]:''].filter(Boolean).join('・');return `<section class="panel" data-card="${i}"><div class="countmark">${i+1} / ${total}　<span class="inline-mark">${esc(marks)}</span></div>${promptHtml(x,mode)}${entries.map(o=>`<div class="sense" data-id="${o.id}">${examplePanel(o)}<div class="exercise" id="exercise-${o.id}" aria-live="polite">${exerciseHtml(o)}</div></div>`).join('')}</section>`}
+function bindCard(el){el.querySelectorAll('[data-example]').forEach(button=>button.addEventListener('click',()=>{const k='_example_'+button.dataset.example;answers[k]=!answers[k];const i=+el.dataset.card,[card]=drawEntry(cardHtml(batchGroups()[i],i));el.replaceWith(card);bindCard(card);save()}));el.querySelectorAll('[data-question]').forEach(bindQuestion)}
 function overviewText(x){const v=memory(x.id);return `${aspects().map(a=>`${aspectLabel(a)}：${badge(state(x.id,a))}`).join(' ／ ')} ／ 定着 ${v.streak}回連続${v.due?' ／ 次回 '+v.due:''}`}
 function listFields(){return fields.filter(f=>!f.hidden&&f.key!==headKey())}
 function editableFields(){return fields.filter(f=>f.type==='text'&&!f.hidden)}
 function wordEntries(){const ck=categoryKey();return filtered().filter(x=>!search||(textOf(x)+(ck?x[ck]??'':'')).includes(search))}
 function words(){const shown=listFields(),list=wordEntries();
- let html=`<div class="panel"><h2 class="heading">${esc(deck.labels.list)}</h2><p class="sub">${esc(joinLabels(shown.map(f=>f.label)))}を確認できます。誤りと思われる項目は「修正」から変更できます。</p><div class="toolbar">${sectionOptions('wordPage')}${categorySelect('wordCategory')}<input id="wordSearch" type="text" placeholder="${esc(deck.labels.item)}を検索" value="${esc(search)}"></div><div class="flex"><button type="button" class="btn small" id="toggleAnswers">${showAnswers?'答えを隠す':'答えを表示'}</button><span class="sub" id="wordCount">${groupEntries(list).length}${esc(deck.labels.counter)}を表示</span></div></div><div class="panel" id="wordList">${wordListHtml(list)}</div>`;
+ let html=`<div class="panel"><h2 class="heading">${esc(deck.labels.list)}</h2><p class="sub">${esc(joinLabels(shown.map(f=>f.label)))}を確認できます。誤りと思われる項目は「修正」から変更できます。</p><div class="toolbar">${sectionOptions('wordPage')}${categorySelect('wordCategory')}<input id="wordSearch" type="text" placeholder="${esc(deck.labels.item)}を検索" value="${esc(search)}"></div><div class="flex"><button type="button" class="btn small" id="toggleAnswers">${showAnswers?'答えを隠す':'答えを表示'}</button><span class="sub" id="wordCount">${groupEntries(list).length}${esc(deck.labels.counter)}を表示</span></div></div><div class="panel" id="wordList"></div>`;
  return html;
 }
-function wordListHtml(list){const head=fieldMap[headKey()],ck=categoryKey(),sk=sectionKey(),shown=listFields();
- return list.length?groupEntries(list).map(entries=>{const x=entries[0];return `<div class="worditem"><div class="wordhead"><div>${ck?`<span class="tag">${esc(x[ck])}</span> `:''}<span class="wordtitle">${renderValue(head,x[head.key],'list-image')}</span></div></div>${entries.map((o,i)=>`<div class="word-sense"><div class="flex" style="margin-top:8px"><span class="sub grow">${entries.length>1?(i+1)+'　':''}${sk?esc(o[sk]):''}</span>${editableFields().length?`<button class="btn small ghost" data-edit="${o.id}">修正</button>`:''}</div>${showAnswers?`<div class="wordbody">${shown.map((f,n)=>o[f.key]?(n===0&&f.type==='text'?`<b>${esc(o[f.key])}</b>`:renderValue(f,o[f.key],'list-image')):'').filter(Boolean).join('<br>')}</div>`:''}<div class="notice">${esc(overviewText(o))}</div></div>`).join('')}</div>`}).join(''):`<div class="empty">一致する${esc(deck.labels.item)}がありません。</div>`;
-}
+function wordItemHtml(entries){const head=fieldMap[headKey()],ck=categoryKey(),sk=sectionKey(),shown=listFields(),x=entries[0];return `<div class="worditem"><div class="wordhead"><div>${ck?`<span class="tag">${esc(x[ck])}</span> `:''}<span class="wordtitle">${renderValue(head,x[head.key],'list-image')}</span></div></div>${entries.map((o,i)=>`<div class="word-sense"><div class="flex" style="margin-top:8px"><span class="sub grow">${entries.length>1?(i+1)+'　':''}${sk?esc(o[sk]):''}</span>${editableFields().length?`<button class="btn small ghost" data-edit="${o.id}">修正</button>`:''}</div>${showAnswers?`<div class="wordbody">${shown.map((f,n)=>o[f.key]?(n===0&&f.type==='text'?`<b>${esc(o[f.key])}</b>`:renderValue(f,o[f.key],'list-image')):'').filter(Boolean).join('<br>')}</div>`:''}<div class="notice">${esc(overviewText(o))}</div></div>`).join('')}</div>`}
+function feedWords(list=wordEntries()){const box=document.querySelector('#wordList');box.innerHTML=list.length?'':`<div class="empty">一致する${esc(deck.labels.item)}がありません。</div>`;startFeed(box,groupEntries(list),wordItemHtml,el=>el.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>openEdit(+b.dataset.edit))))}
 // Refresh only the results while typing, so the search box itself is never replaced (Japanese input).
-function refreshWordList(){const list=wordEntries();document.querySelector('#wordList').innerHTML=wordListHtml(list);document.querySelector('#wordCount').textContent=groupEntries(list).length+deck.labels.counter+'を表示';bindWordList();save()}
-function bindWordList(){app.querySelectorAll('[data-edit]').forEach(el=>el.addEventListener('click',()=>openEdit(+el.dataset.edit)))}
+function refreshWordList(){const list=wordEntries();feedWords(list);feedAhead();document.querySelector('#wordCount').textContent=groupEntries(list).length+deck.labels.counter+'を表示';save()}
 function progress(){const list=aspects(),labels=askLabels(),n=list.length,modes=deck.modes;let x=levelCount(),pct=x.all?Math.round(x.master/x.all*100):0,p=learningStore().progress;let seen=Object.entries(p).filter(([k,z])=>belongsToMode(k)&&z.graded>0).map(([,z])=>z);let wrong=seen.reduce((a,b)=>a+b.wrong,0),c=seen.reduce((a,b)=>a+b.mc+b.free,0);let difficult=items().map(x=>({x,wrong:list.reduce((sum,a)=>sum+state(x.id,a).wrong,0)})).filter(o=>o.wrong).sort((a,b)=>b.wrong-a.wrong).slice(0,12);
  const rule=n===1?`${labels[0]}を自力で正解したら定着1回。`:`${joinLabels(labels)}を${n===2?'両方':'すべて'}、自力で正解したら定着1回。`,reset=n===1?'間違えると0回・四択に戻ります。':`${n===2?'どちらか':'どれか'}を間違えると0回・${n===2?'両方':'すべて'}四択に戻ります。`;
  const head=fieldMap[headKey()];
  return stats()+`<div class="panel"><h2 class="heading">定着の進み具合</h2><div class="flex"><strong style="font-size:28px">${pct}%</strong><span class="sub">${x.master} / ${x.all} 項目 定着</span></div><div class="bar"><div style="width:${pct}%"></div></div><p class="sub">${esc(rule)}初回は翌日、2回目は1週間後、3回目以降は1か月後に復習します。同じ日に繰り返しても回数は進みません。${esc(reset)}多義語は語義ごと${modes.length>1?'、'+esc(joinLabels(modes.map(m=>m.label)))+'は別管理':'に管理'}。学習日は日本時間の朝4時に切り替わります。</p><div class="flex"><div class="stat grow"><strong>${c+wrong?Math.round(c/(c+wrong)*100):0}%</strong><span>累計正答率</span></div><div class="stat grow"><strong>${wrong}</strong><span>累計誤答</span></div></div></div><div class="panel"><h2 class="heading">苦手な${esc(deck.labels.item)}</h2>${difficult.length?difficult.map(o=>`<div class="worditem"><b>${renderValue(head,o.x[head.key],'list-image')}</b><span class="item-score">誤答 ${o.wrong} 回</span><div class="sub">${esc(overviewText(o.x))}</div></div>`).join(''):'<p class="sub">まだ誤答の記録はありません。</p>'}</div><div class="panel"><h2 class="heading">データ管理</h2><p class="sub">学習履歴・回答途中の選択・現在の問題は操作ごとに端末内へ自動保存します。再読み込みしても続きから再開できます。別のブラウザやホーム画面のアプリ、別端末には自動同期しません。単語帳ごとに別々に保存されます。</p><div class="flex"><button class="btn small" id="export">学習データ保存</button><label class="btn small" style="cursor:pointer">データを復元<input type="file" id="import" accept="application/json,.json" class="hide"></label><button class="btn small danger" id="reset">${modes.length>1?esc(currentMode().label)+'の':''}学習履歴をリセット</button></div></div>`
 }
-function render(){updateRecordToggle();updateRetryButton();document.querySelectorAll('nav button').forEach(el=>el.classList.toggle('active',el.dataset.tab===tab));app.innerHTML=tab==='quiz'?quiz():tab==='words'?words():progress();bind();save()}
+function render(){updateRecordToggle();updateRetryButton();document.querySelectorAll('nav button').forEach(el=>el.classList.toggle('active',el.dataset.tab===tab));const y=window.scrollY;feed=null;app.innerHTML=tab==='quiz'?quiz():tab==='words'?words():progress();bind();feedTo(y+window.innerHeight+FEED_AHEAD);if(y&&Math.abs(window.scrollY-y)>1)window.scrollTo({top:y,behavior:'instant'});save()}
 function bind(){
 if(tab==='quiz'){
  bindStudyFilters();document.querySelector('#practiceMode')?.addEventListener('change',e=>switchMode(e.target.value));
- app.querySelectorAll('[data-example]').forEach(button=>button.addEventListener('click',()=>{answers['_example_'+button.dataset.example]=!answers['_example_'+button.dataset.example];render()}));
  document.querySelector('#pageSelect')?.addEventListener('change',e=>{page=e.target.value;category='すべて';changeScope()});
  document.querySelector('#categorySelect')?.addEventListener('change',e=>{category=e.target.value;changeScope()});
  document.querySelector('#orderSelect')?.addEventListener('change',e=>{orderMode=e.target.value;changeScope()});
  document.querySelector('#reshuffle')?.addEventListener('click',changeScope);
  for(const id of ['#restart','#restartBottom'])document.querySelector(id)?.addEventListener('click',restartPractice);
- app.querySelectorAll('[data-question]').forEach(bindQuestion);
+ startFeed(document.querySelector('#cards'),batchGroups(),cardHtml,bindCard,document.querySelector('#feedFoot'));
 }else if(tab==='words'){
  document.querySelector('#wordPage')?.addEventListener('change',e=>{page=e.target.value;category='すべて';newBatch();render()});
  document.querySelector('#wordCategory')?.addEventListener('change',e=>{category=e.target.value;newBatch();render()});
  document.querySelector('#wordSearch')?.addEventListener('input',e=>{search=e.target.value;refreshWordList()});
  document.querySelector('#toggleAnswers')?.addEventListener('click',()=>{showAnswers=!showAnswers;render()});
- bindWordList();
+ feedWords();
 }else{
  document.querySelector('#export')?.addEventListener('click',exportData);
  document.querySelector('#import')?.addEventListener('change',importData);
@@ -385,7 +418,7 @@ if(tab==='quiz'){
 }}
 function resetMessage(){const many=deck.modes.length>1,name=many?`「${currentMode().label}」の`:'';if(!recording)return `「記録しない」で練習した分の${name}履歴を消しますか？ 残してある学習記録は消えません。`;return `${name}学習履歴をすべて消しますか？ ${many?'ほかのモードの履歴と、':''}${deck.labels.item}の修正は残ります。`}
 function applyGrade(s,correct,{method=s.level==='choice'?'choice':'recall',day=today()}={}){if(correct){if(method==='choice')s.mc++;else{s.free++;s.streak++}s.level='recall'}else{s.wrong++;s.streak=0;s.level='choice';s.firstFreeDay='';s.laterHit=false}s.last=day;s.graded++}
-function override(k){if(refreshStudyDay())return;const r=results[k],parts=questionKey(k);if(!r||!parts)return;const want=!r.correct,[id,a]=parts,j=journal(id,true),event=j.events.find(e=>e.id===r.eventId);if(event){event.correct=want;replayStudy(id)}else{const s=clone(r.before);applyGrade(s,want);j.base[a]=s;replayStudy(id)}r.correct=want;const history=historyEntry(r,event,id,a);if(history)history.correct+=want?1:-1;refreshQuestion(k)}
+function override(k){continueStudyDay();const r=results[k],parts=questionKey(k);if(!r||!parts)return;const want=!r.correct,[id,a]=parts,j=journal(id,true),event=j.events.find(e=>e.id===r.eventId);if(event){event.correct=want;replayStudy(id)}else{const s=clone(r.before);applyGrade(s,want);j.base[a]=s;replayStudy(id)}r.correct=want;const history=historyEntry(r,event,id,a);if(history)history.correct+=want?1:-1;refreshQuestion(k)}
 // Resetting one mode shifts positions in the history, so look the answer up by its own details first.
 function historyMode(h){return h.mode||deck.modes[0].id}
 function historyEntry(r,event,id,a){const list=learningStore().history,same=h=>h&&h.id===id&&h.aspect===a&&historyMode(h)===practiceMode;if(event)for(let i=list.length-1;i>=0;i--)if(list[i].at===event.at&&same(list[i]))return list[i];const h=list[r.historyIndex];return h&&(h.id===undefined||same(h))?h:null}
@@ -398,11 +431,11 @@ function saveEdit(id,edit){const x=data.find(x=>x.id===+id),example=currentMode(
  for(const [k,v] of Object.entries(edit))if(!ask.includes(k)){if(v===String(x[k]??''))delete word[k];else word[k]=v}
  const base={...x,...word},contextual=example?exampleFor(base)||{}:{};
  for(const k of ask)if(k in edit){if(edit[k]===String(contextual[k]||base[k]||''))delete own[k];else own[k]=edit[k]}
- const put=(map,value)=>{if(Object.keys(value).length)map[id]=value;else delete map[id]};
+ editRev++;const put=(map,value)=>{if(Object.keys(value).length)map[id]=value;else delete map[id]};
  put(store.edits,word);put(store.exampleEdits=store.exampleEdits||{},own);
 }
 function exportData(){const blob=new Blob([JSON.stringify({version:1,deck:deck.id,store},null,2)],{type:'application/json'});let url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=deck.title+'_バックアップ_'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-function importData(e){let file=e.target.files?.[0];if(!file)return;file.text().then(s=>{let v=JSON.parse(s);if(v.version!==1||!v.store?.progress||!v.store?.edits)throw Error('対応しないデータ');if(v.deck&&v.deck!==deck.id)throw Error(`別の単語帳（${v.deck}）のデータです。単語帳を切り替えてから復元してください`);if(confirm(`「${deck.title}」の学習データを読み込んだデータに置き換えますか？`)){store=prepareStore(v.store);initializeStudy();recording=store.settings.recording!==false;sandbox=recording?null:clone(store);scratchSessions={};activeDay=today();practiceMode=validMode(store.practiceMode);migrateCards();migrateEdits();answers={};results={};if(!restoreSession())newBatch();render()}}).catch(err=>alert('読み込みに失敗しました：'+err.message))}
+function importData(e){let file=e.target.files?.[0];if(!file)return;file.text().then(s=>{let v=JSON.parse(s);if(v.version!==1||!v.store?.progress||!v.store?.edits)throw Error('対応しないデータ');if(v.deck&&v.deck!==deck.id)throw Error(`別の単語帳（${v.deck}）のデータです。単語帳を切り替えてから復元してください`);if(confirm(`「${deck.title}」の学習データを読み込んだデータに置き換えますか？`)){store=prepareStore(v.store);store.savedAt=Math.max(Date.now(),savedRev());initializeStudy();recording=store.settings.recording!==false;sandbox=recording?null:clone(store);scratchSessions={};activeDay=today();practiceMode=validMode(store.practiceMode);migrateCards();migrateEdits();answers={};results={};if(!restoreSession())newBatch();render()}}).catch(err=>alert('読み込みに失敗しました：'+err.message))}
 
 // ---------- decks ----------
 function storedDeckId(){try{return localStorage.getItem(DECK_KEY)}catch(e){return null}}
@@ -420,16 +453,18 @@ async function start(){app.innerHTML='<div class="panel sub">学習データを�
  try{deck=prepareDeck(await fetchJson('decks/'+entry.file));if(deck.id!==entry.id)throw Error('decks/index.json と '+entry.file+' の id が一致しません')}catch(e){deck=null;showFatal(entry.title+'：'+e.message);return}
  setupDeck();store=load();
  try{const backup=await readBackup();if(validStore(backup)&&(!localLoaded||(backup.savedAt||0)>(store.savedAt||0))){store=prepareStore(backup);localLoaded=true}}catch(e){}
- practiceMode=validMode(store.practiceMode);migrateCards();migrateEdits();initializeStudy();recording=store.settings.recording!==false;if(!recording)sandbox=clone(store);activeDay=today();const scroll=Number(store.session?.scrollY)||0,restored=restoreSession();if(!restored)newBatch();ready=true;render();
- if(restored)requestAnimationFrame(()=>window.scrollTo({top:scroll,behavior:'instant'}));
+ store.savedAt=Math.max(store.savedAt||0,savedRev());practiceMode=validMode(store.practiceMode);migrateCards();migrateEdits();initializeStudy();recording=store.settings.recording!==false;if(!recording)sandbox=clone(store);activeDay=today();const scroll=Number(store.session?.scrollY)||0,restored=restoreSession();if(!restored)newBatch();ready=true;render();
+ if(restored)requestAnimationFrame(()=>scrollToDrawn(scroll));
  if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
 }
-document.querySelectorAll('nav button').forEach(x=>x.addEventListener('click',()=>{if(!ready)return;tab=x.dataset.tab;render();window.scrollTo({top:0,behavior:'instant'})}));
+document.querySelectorAll('nav button').forEach(x=>x.addEventListener('click',()=>{if(!ready)return;tab=x.dataset.tab;renderTop()}));
 // Persist before iOS suspends the page; there is no automatic reload.
 window.addEventListener('pagehide',()=>save());
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')save();else if(ready)refreshStudyDay()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')save();else if(ready){adoptNewer();refreshStudyDay()}});
+for(const type of ['focus','pageshow'])window.addEventListener(type,()=>adoptNewer());
 setInterval(()=>{if(ready&&document.visibilityState!=='hidden')refreshStudyDay()},30000);
-let scrollTimer;window.addEventListener('scroll',()=>{clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>save(),250)},{passive:true});
+window.addEventListener('resize',feedAhead);
+let scrollTimer;window.addEventListener('scroll',()=>{feedAhead();clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>save(),250)},{passive:true});
 if('serviceWorker' in navigator && location.protocol==='https:'){
  navigator.serviceWorker.register('./service-worker.js',{updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready).then(()=>{offlineReady=true;updateSaveStatus()}).catch(()=>{});
 }
