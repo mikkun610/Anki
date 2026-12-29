@@ -519,7 +519,7 @@ window.addEventListener('pagehide',()=>save());
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')save();else if(ready){adoptNewer();refreshStudyDay()}});
 for(const type of ['focus','pageshow'])window.addEventListener(type,()=>adoptNewer());
 setInterval(()=>{if(ready&&document.visibilityState!=='hidden')refreshStudyDay()},30000);
-window.addEventListener('resize',feedAhead);
+window.addEventListener('resize',()=>{feedAhead();showResume()});
 let scrollTimer;window.addEventListener('scroll',()=>{feedAhead();showResume();clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>save(),250)},{passive:true});
 if(CAN_UPDATE){
  const learn=worker=>askWorker(worker,'version',5000).then(v=>{if(v?.version&&!appVersion){appVersion=v.version;if(!updating)showUpdate()}}),served=navigator.serviceWorker.controller;if(served)learn(served);
