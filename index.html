@@ -283,13 +283,13 @@ function makeVariants(value){let s=value.replace(/（[^）]*）/g,'').trim();let
 function answerVariants(f,value){return f?.type==='image'?[String(value)]:variants(String(value??''))}
 function isCorrect(f,ans,solution){if(f?.type==='image')return ans===solution;const a=normalize(ans);if(!a)return false;return variants(solution).some(v=>a===v)}
 function overlapAnswers(f,a,b){const av=answerVariants(f,a),bv=answerVariants(f,b);return av.some(v=>bv.includes(v))}
-const exclusionCache=new WeakMap();
-function exclusionPairs(f){const mode=currentMode();let byField=exclusionCache.get(mode);if(!byField)exclusionCache.set(mode,byField={});return byField[f.key]||=(()=>{const m=new Map();for(const g of exclusionGroups(f))for(const id of g){let s=m.get(id);if(!s)m.set(id,s=new Set());for(const other of g)s.add(other)}return m})()}
-function exclusionGroups(f){return [...(deck.choiceExclusions?.[f.key]||[]),...(currentMode().choiceExclusions?.[f.key]||[])]}
+const pairCache=new WeakMap();
+// kind: choiceExclusions (never shown together) or choiceNear (shown together on purpose). Both are lists of card ID groups, for the deck or for one mode.
+function choicePairs(kind,f){const mode=currentMode();let cached=pairCache.get(mode);if(!cached)pairCache.set(mode,cached={});return cached[kind+':'+f.key]||=(()=>{const m=new Map();for(const g of [...(deck[kind]?.[f.key]||[]),...(mode[kind]?.[f.key]||[])])for(const id of g){let s=m.get(id);if(!s)m.set(id,s=new Set());for(const other of g)s.add(other)}return m})()}
 // Exclusions use card source IDs so they apply to every spelling and contextual variant.
 function relatedDistractor(a,b,aspect){
  const head=headKey();if(a.sourceId===b.sourceId||a[head]===b[head])return true;
- return exclusionPairs(aspectField(aspect)).get(a.sourceId)?.has(b.sourceId)||false;
+ return choicePairs('choiceExclusions',aspectField(aspect)).get(a.sourceId)?.has(b.sourceId)||false;
 }
 function choicePool(x,aspect){
  const f=aspectField(aspect),field=f.key,all=items(),group=deck.choiceGroup;
@@ -298,11 +298,15 @@ function choicePool(x,aspect){
  const pick=list=>[...new Set(list.filter(o=>!relatedDistractor(x,o,aspect)).map(o=>o[field]))].filter(value=>value&&!answerVariants(f,value).some(variant=>blockedAnswers.has(variant)));
  const pool=pick(group?all.filter(o=>o[group]===x[group]):all);pool.primary=pool.length;
  if(group&&deck.choiceFallback&&pool.length<3)for(const value of pick(all))if(!pool.includes(value))pool.push(value);
+ const near=choicePairs('choiceNear',f).get(x.sourceId);pool.near=near?pick(all.filter(o=>near.has(o.sourceId))):[];
+ for(const value of pool.near)if(!pool.includes(value))pool.push(value);
  return pool;
 }
 function choices(x,aspect,pool=choicePool(x,aspect)){
- const f=aspectField(aspect),solution=x[f.key],vals=[solution];
- for(const value of [...randSort(pool.slice(0,pool.primary)),...randSort(pool.slice(pool.primary))]){
+ const f=aspectField(aspect),solution=x[f.key],vals=[solution],far=list=>randSort(list.filter(value=>!pool.near.includes(value)));
+ // One or two near answers come first; the rest of them are only used when nothing else is left.
+ const near=pool.near.length?randSort(pool.near):[],first=near.length?1+Math.floor(Math.random()*2):0;
+ for(const value of [...near.slice(0,first),...far(pool.slice(0,pool.primary)),...far(pool.slice(pool.primary)),...near.slice(first)]){
   if(!vals.some(selected=>overlapAnswers(f,selected,value)))vals.push(value);
   if(vals.length===4)break;
  }
