@@ -283,11 +283,13 @@ function makeVariants(value){let s=value.replace(/（[^）]*）/g,'').trim();let
 function answerVariants(f,value){return f?.type==='image'?[String(value)]:variants(String(value??''))}
 function isCorrect(f,ans,solution){if(f?.type==='image')return ans===solution;const a=normalize(ans);if(!a)return false;return variants(solution).some(v=>a===v)}
 function overlapAnswers(f,a,b){const av=answerVariants(f,a),bv=answerVariants(f,b);return av.some(v=>bv.includes(v))}
+const exclusionCache=new WeakMap();
+function exclusionPairs(f){const mode=currentMode();let byField=exclusionCache.get(mode);if(!byField)exclusionCache.set(mode,byField={});return byField[f.key]||=(()=>{const m=new Map();for(const g of exclusionGroups(f))for(const id of g){let s=m.get(id);if(!s)m.set(id,s=new Set());for(const other of g)s.add(other)}return m})()}
 function exclusionGroups(f){return [...(deck.choiceExclusions?.[f.key]||[]),...(currentMode().choiceExclusions?.[f.key]||[])]}
 // Exclusions use card source IDs so they apply to every spelling and contextual variant.
 function relatedDistractor(a,b,aspect){
  const head=headKey();if(a.sourceId===b.sourceId||a[head]===b[head])return true;
- return exclusionGroups(aspectField(aspect)).some(group=>group.includes(a.sourceId)&&group.includes(b.sourceId));
+ return exclusionPairs(aspectField(aspect)).get(a.sourceId)?.has(b.sourceId)||false;
 }
 function choicePool(x,aspect){
  const f=aspectField(aspect),field=f.key,all=items(),group=deck.choiceGroup;
