@@ -1,5 +1,6 @@
 {
  "decks": [
-  {"id": "kanbun", "title": "漢文", "file": "kanbun.json"}
+  {"id": "kanbun", "title": "漢文", "file": "kanbun.json"},
+  {"id": "kobun", "title": "古文単語", "file": "kobun.json"}
  ]
 }
